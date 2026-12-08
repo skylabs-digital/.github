@@ -135,6 +135,18 @@ on:
           (DEP-08(3)).
         type: string
         default: '1.22.0'
+      cac-auth:
+        description: >
+          How `CaC apply` against qa authenticates to idachu (RFC-008). `secret`
+          (default): the org secret IDACHU_CAC_KEY, as before. `oidc`: no
+          secret; `sl` (>= 2.28.0) trades the job's GitHub Actions OIDC token
+          at idachu's POST /ci-keys for a key that lives minutes, scoped to
+          this repo's apps in infra's registry. Needs the caller to grant
+          `id-token: write` to this workflow. prod keeps IDACHU_CAC_KEY_PROD
+          until RFC-008 E5. `cac-plan` never uses OIDC: it runs PR code, and
+          idachu refuses tokens from pull_request events.
+        type: string
+        default: 'secret'
     outputs:
       version:
         description: >
@@ -1294,8 +1306,13 @@ jobs:
     if: "!cancelled() && needs.version.outputs.bumped == 'true' && (needs.deploy.result == 'success' || inputs.deploy == false)"
     runs-on: ${{ fromJson(inputs.runner-labels) }}
     # Talks to the providers with IDACHU_CAC_KEY; GITHUB_TOKEN only reads.
+    # `id-token: write` is for `cac-auth: oidc` (RFC-008): the job asks GitHub
+    # for its own OIDC token and idachu trades it for a CaC key. Only THIS job
+    # asks for it: it runs released code (the tag), on push to main, never a
+    # PR's. A caller has to grant it, or GitHub refuses to start the workflow.
     permissions:
       contents: read
+      id-token: write
     timeout-minutes: 10
     environment: ${{ inputs.deploy-env }}
     steps:
@@ -1307,9 +1324,10 @@ jobs:
       - name: ¿Corre CaC en este repo?
         id: stack
         env:
-          IDACHU_CAC_KEY: ${{ inputs.deploy-env != 'prod' && secrets.IDACHU_CAC_KEY || '' }}
+          IDACHU_CAC_KEY: ${{ inputs.deploy-env != 'prod' && inputs.cac-auth != 'oidc' && secrets.IDACHU_CAC_KEY || '' }}
           IDACHU_CAC_KEY_PROD: ${{ inputs.deploy-env == 'prod' && secrets.IDACHU_CAC_KEY_PROD || '' }}
           DEPLOY_ENV: ${{ inputs.deploy-env }}
+          CAC_AUTH: ${{ inputs.cac-auth }}
         run: |
           # CAC-19: this job must not be able to decrypt deploy/secrets. With
           # the age key, `sl cac` would register sops values (rotate) from CI.
@@ -1317,9 +1335,20 @@ jobs:
             echo "::error title=CaC::SOPS_AGE_KEY is set in a CaC job: CI would register (rotate) API keys. See the comment on the CaC stage in app-release.yml."
             exit 1
           fi
+          case "${CAC_AUTH:=secret}" in
+            secret|oidc) ;;
+            *) echo "::error title=CaC::cac-auth is '${CAC_AUTH}': it takes secret or oidc."; exit 1 ;;
+          esac
           if [ ! -f cac/stack.ts ]; then
             echo "present=false" >> "$GITHUB_OUTPUT"
             echo "No cac/stack.ts in this repo: CaC apply skipped."
+          elif [ "${CAC_AUTH}" = "oidc" ] && [ "${DEPLOY_ENV}" != "prod" ]; then
+            # No secret: `sl cac` trades this job's OIDC token (RFC-008).
+            if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+              echo "::error title=CaC::cac-auth is oidc but this job cannot ask for an OIDC token: the caller has to grant 'id-token: write' to the release job."
+              exit 1
+            fi
+            echo "present=true" >> "$GITHUB_OUTPUT"
           elif [ -z "${IDACHU_CAC_KEY}${IDACHU_CAC_KEY_PROD}" ]; then
             echo "present=false" >> "$GITHUB_OUTPUT"
             key_name=IDACHU_CAC_KEY; [ "${DEPLOY_ENV}" = "prod" ] && key_name=IDACHU_CAC_KEY_PROD
@@ -1397,7 +1426,7 @@ jobs:
           IDACHU_URL: ${{ vars.IDACHU_URL }}
           NOTEN_URL: ${{ vars.NOTEN_URL }}
           FISTO_URL: ${{ vars.FISTO_URL }}
-          IDACHU_CAC_KEY: ${{ inputs.deploy-env != 'prod' && secrets.IDACHU_CAC_KEY || '' }}
+          IDACHU_CAC_KEY: ${{ inputs.deploy-env != 'prod' && inputs.cac-auth != 'oidc' && secrets.IDACHU_CAC_KEY || '' }}
           IDACHU_CAC_KEY_PROD: ${{ inputs.deploy-env == 'prod' && secrets.IDACHU_CAC_KEY_PROD || '' }}
           SL_REGISTRY: ${{ github.workspace }}/.infra-registry/registry/apps.json
           DEPLOY_ENV: ${{ inputs.deploy-env }}
