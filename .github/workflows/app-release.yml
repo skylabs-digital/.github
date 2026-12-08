@@ -1335,7 +1335,7 @@ jobs:
             echo "::error title=CaC::SOPS_AGE_KEY is set in a CaC job: CI would register (rotate) API keys. See the comment on the CaC stage in app-release.yml."
             exit 1
           fi
-          case "${CAC_AUTH}" in
+          case "${CAC_AUTH:=secret}" in
             secret|oidc) ;;
             *) echo "::error title=CaC::cac-auth is '${CAC_AUTH}': it takes secret or oidc."; exit 1 ;;
           esac
