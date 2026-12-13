@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# bootstrap.sh — deja una Mac nueva lista para trabajar en la flota Skylabs.
+# bootstrap.sh — deja una máquina nueva (macOS o Linux) lista para trabajar en
+# la flota Skylabs.
 #
 #   curl -fsSL https://raw.githubusercontent.com/skylabs-digital/.github/main/bootstrap.sh | bash
 #
@@ -12,8 +13,10 @@
 # QUÉ HACE, en orden. Cada paso es idempotente: volver a correrlo no reinstala
 # nada ni pisa nada.
 #
-#   1. Verifica que estén `brew`, `node` (>= 24), `gh`, `sops` y `age`.
-#      Lo que falte, te lo dice y te PREGUNTA antes de instalarlo con brew.
+#   1. Verifica que estén `node` (>= 24), `gh`, `sops` y `age`. Lo que falte,
+#      te lo dice y te PREGUNTA antes de instalarlo: en macOS con `brew`; en
+#      Linux bajando el binario oficial, pineado y verificado por sha256, a tu
+#      usuario (ver "EN LINUX", abajo).
 #      Con `sops` no alcanza con que esté: tiene que ser 3.10 o más nuevo, que
 #      es desde donde sabe usar una clave SSH como identidad, y hoy se descifra
 #      con tu clave SSH. Si el que tenés es más viejo, entra en la lista de lo
@@ -46,8 +49,25 @@
 #      lee el team y reescribe el registro— y espera a que te sume y a que CI
 #      re-cifre, avisándote cuando ya podés descifrar.
 #
-# QUÉ INSTALA: sólo lo de arriba, y sólo lo que falte. Todo con `brew`, salvo el
-# CLI, que va con `npm install -g`. Nada con `sudo`.
+# QUÉ INSTALA: sólo lo de arriba, y sólo lo que falte. En macOS todo con `brew`,
+# salvo el CLI, que va con `npm install -g`. Nada con `sudo`, en ningún sistema.
+#
+# EN LINUX no hay un gestor de paquetes que sirva sin `sudo` y que traiga las
+# versiones que hacen falta (el `sops` de las distros suele no estar, o ser
+# anterior a 3.10). Así que lo que falte se baja de su release oficial, en una
+# versión PINEADA acá abajo y verificado contra un sha256 escrito en este
+# archivo: si el hash no coincide, no se instala nada.
+#   · gh, sops, age → ~/.local/bin
+#   · node          → ~/.local/share/skylabs/tools/node-<versión>, con node,
+#                     npm, npx y corepack enlazados en ~/.local/bin
+#   · yarn          → `corepack enable` deja su shim en ~/.local/bin
+#   · sl            → con el npm de ese node; si el prefijo global de npm no es
+#                     tuyo (un node de apt), con --prefix ~/.local
+# Si ~/.local/bin no está en tu PATH, el script lo usa igual durante la corrida
+# y al final te dice qué línea agregar (no toca tu profile). Necesita `curl`,
+# `tar`, `xz` y `sha256sum`; si falta alguno, te dice cómo instalarlo y corta.
+# Un node, sops, etc. que ya tengas por otro lado (apt, nvm, fnm) se respeta:
+# no se pisa ni se duplica.
 #
 # QUÉ NO HACE — y son garantías, no omisiones:
 #
@@ -65,8 +85,8 @@
 #     comando y salís a correrlo vos.
 #   · NO clona ningún repo ni corre nada con `sudo`.
 #
-# Sólo macOS: Linux y CI quedan fuera de alcance a propósito (CI ya resuelve lo
-# suyo con el `NODE_AUTH_TOKEN` de Actions).
+# CI queda fuera de alcance a propósito: resuelve lo suyo con el
+# `NODE_AUTH_TOKEN` de Actions.
 #
 # Fuente: https://github.com/skylabs-digital/.github/blob/main/bootstrap.sh
 # ─────────────────────────────────────────────────────────────────────────────
@@ -77,7 +97,7 @@ set -euo pipefail
 # este repo, que es lo que vuelve auditable lo que corre en las máquinas del
 # equipo. `sl` avisa solo cuando se quedó viejo contra un descriptor nuevo.
 CLI_PAQUETE="@skylabs-digital/cli"
-CLI_VERSION="1.31.1"
+CLI_VERSION="2.30.1"
 CLI_REGISTRY="https://npm.pkg.github.com"
 NODE_MAYOR_MINIMO=24
 
@@ -88,6 +108,36 @@ SOPS_MAYOR_MINIMO=3
 SOPS_MENOR_MINIMO=10
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/skylabs"
+
+# ── Linux: qué se baja, pineado y con su sha256 ──────────────────────────────
+#
+# Subir una versión = cambiar la versión Y los dos hashes, en un PR. Los hashes
+# de gh, sops y node salen del archivo de checksums que publica cada release
+# (gh_<v>_checksums.txt, sops-v<v>.checksums.txt, SHASUMS256.txt de nodejs.org);
+# age no publica uno, así que es el sha256 del tarball bajado de su release.
+LINUX_BIN_DIR="$HOME/.local/bin"
+LINUX_TOOLS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/skylabs/tools"
+LINUX_BIN_EN_PATH=true
+
+# Los *_SHA256_<arch> se leen por indirección (sha_pineado), que shellcheck no sigue.
+# shellcheck disable=SC2034
+{
+GH_VERSION="2.107.0"
+GH_SHA256_amd64="3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270"
+GH_SHA256_arm64="2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f"
+
+SOPS_VERSION="3.13.3"
+SOPS_SHA256_amd64="e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
+SOPS_SHA256_arm64="53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77"
+
+AGE_VERSION="1.4.0"
+AGE_SHA256_amd64="63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd"
+AGE_SHA256_arm64="2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436"
+
+NODE_VERSION="24.24.0"
+NODE_SHA256_amd64="e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
+NODE_SHA256_arm64="1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31"
+}
 
 # ── salida ───────────────────────────────────────────────────────────────────
 
@@ -135,14 +185,16 @@ confirmar() {
 
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   # El encabezado entero, menos el shebang: de la línea 2 a la de "Fuente:".
-  # Si el encabezado crece, este número crece con él — o `--help` lo corta a la
-  # mitad y nadie se entera.
-  sed -n '2,71p' "$0" 2>/dev/null || true
+  # Por patrón y no por número, para que crecer el encabezado no corte `--help`.
+  sed -n '2,/^# Fuente:/p' "$0" 2>/dev/null || true
   exit 0
 fi
 
-[[ "$(uname -s)" == "Darwin" ]] ||
-  morir "Este bootstrap es sólo para macOS. En Linux, instalá gh/sops/age/node a mano e instalá el CLI con: npm install -g ${CLI_PAQUETE}@${CLI_VERSION}"
+SO="$(uname -s)"
+case "$SO" in
+  Darwin|Linux) ;;
+  *) morir "Este bootstrap es para macOS o Linux, y esto es '${SO}'. Instalá gh, sops (>= ${SOPS_MAYOR_MINIMO}.${SOPS_MENOR_MINIMO}), age y node (>= ${NODE_MAYOR_MINIMO}) a mano, y el CLI con: npm install -g ${CLI_PAQUETE}@${CLI_VERSION}" ;;
+esac
 
 [[ "${EUID:-$(id -u)}" -ne 0 ]] ||
   morir "No corras esto con sudo: instala en tu usuario, y con root te dejaría archivos que después no podés escribir."
@@ -154,19 +206,61 @@ hay_terminal || aviso "Sin terminal interactiva: voy a verificar todo, pero no i
 
 titulo "1/5 · Herramientas"
 
-# shellcheck disable=SC2016  # el $(curl …) es literal: es el comando que tiene
-# que correr la persona, no algo que expandamos nosotros.
-command -v brew >/dev/null 2>&1 || morir "$(
-  printf 'Falta Homebrew, y es de donde sale todo lo demás.\n'
-  printf '  Instalalo con el comando oficial y volvé a correr este script:\n\n'
-  printf '    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"\n\n'
-  printf '  (Su instalador te va a pedir que agregues una línea a tu profile:\n'
-  printf '   hacelo vos. Este script no toca profiles.)'
-)"
-ok "brew — $(brew --version 2>/dev/null | head -1)"
+FALTAN=()          # herramientas a instalar
+ACTUALIZAR=()      # herramientas a actualizar
 
-FALTAN=()          # fórmulas de brew a instalar
-ACTUALIZAR=()      # fórmulas de brew a actualizar
+if [[ "$SO" == "Darwin" ]]; then
+  # shellcheck disable=SC2016  # el $(curl …) es literal: es el comando que tiene
+  # que correr la persona, no algo que expandamos nosotros.
+  command -v brew >/dev/null 2>&1 || morir "$(
+    printf 'Falta Homebrew, y es de donde sale todo lo demás.\n'
+    printf '  Instalalo con el comando oficial y volvé a correr este script:\n\n'
+    printf '    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"\n\n'
+    printf '  (Su instalador te va a pedir que agregues una línea a tu profile:\n'
+    printf '   hacelo vos. Este script no toca profiles.)'
+  )"
+  ok "brew — $(brew --version 2>/dev/null | head -1)"
+else
+  case "$(uname -m)" in
+    x86_64|amd64)  ARCH="amd64" ;;
+    aarch64|arm64) ARCH="arm64" ;;
+    *) morir "Arquitectura '$(uname -m)' sin binarios pineados acá (hay amd64 y arm64). Instalá gh, sops, age y node a mano y volvé a correr este script." ;;
+  esac
+
+  # Lo mínimo para bajar y verificar. No lo instalamos nosotros: pide sudo.
+  faltan_base=()
+  for cmd in curl tar xz sha256sum; do
+    command -v "$cmd" >/dev/null 2>&1 || faltan_base+=("$cmd")
+  done
+  [[ ${#faltan_base[@]} -eq 0 ]] || morir "$(
+    printf 'Faltan %s, que hacen falta para bajar y verificar las herramientas.\n' "${faltan_base[*]}"
+    printf '  Instalalos vos (pide sudo, y este script no usa sudo) y volvé a correrlo:\n\n'
+    printf '    sudo apt install curl tar xz-utils coreutils     # Debian/Ubuntu\n'
+    printf '    sudo dnf install curl tar xz coreutils           # Fedora'
+  )"
+
+  # ~/.local/bin entra al PATH de ESTA corrida, para encontrar lo que se instala.
+  # Tu profile no se toca: si no estaba, al final te decimos qué línea agregar.
+  case ":$PATH:" in
+    *":$LINUX_BIN_DIR:"*) ;;
+    *) LINUX_BIN_EN_PATH=false; export PATH="$LINUX_BIN_DIR:$PATH" ;;
+  esac
+  ok "linux/${ARCH} — lo que falte va a ${LINUX_BIN_DIR}, pineado y verificado por sha256"
+fi
+
+# ¿Lo instaló este script, y por eso le corresponde actualizarlo? Uno que vino
+# por otro lado (apt, nvm, fnm, el binario suelto) no se pisa: dejaría dos.
+es_nuestro() {
+  local ruta real
+  ruta="$(command -v "$1" 2>/dev/null)" || return 1
+  if [[ "$SO" == "Darwin" ]]; then
+    [[ "$ruta" == "$(brew --prefix)"/* ]]
+  else
+    real="$(readlink -f "$ruta" 2>/dev/null || printf '%s' "$ruta")"
+    [[ "$ruta" == "$LINUX_BIN_DIR"/* || "$real" == "$LINUX_TOOLS_DIR"/* ]]
+  fi
+}
+DE_DONDE="$([[ "$SO" == "Darwin" ]] && echo "brew" || echo "este script")"
 
 # `age` ya no es parte de tu identidad: desde que los operadores salen de
 # GitHub, tu clave es una SSH y sops la usa directo (por eso hace falta sops
@@ -212,50 +306,134 @@ if command -v sops >/dev/null 2>&1; then
   elif [[ "$sops_mayor" -gt "$SOPS_MAYOR_MINIMO" ]] ||
        { [[ "$sops_mayor" -eq "$SOPS_MAYOR_MINIMO" ]] && [[ "$sops_menor" -ge "$SOPS_MENOR_MINIMO" ]]; }; then
     ok "sops — ${sops_v}"
-  elif [[ "$(command -v sops)" == "$(brew --prefix)"/* ]]; then
+  elif es_nuestro sops; then
     aviso "sops — ${sops_v}, y hace falta >= ${SOPS_MAYOR_MINIMO}.${SOPS_MENOR_MINIMO}"
     ACTUALIZAR+=("sops")
   else
-    # Mismo criterio que con node: si no salió de brew, no es este script el
+    # Mismo criterio que con node: si no salió de acá, no es este script el
     # que lo tiene que tocar. El binario suelto de los releases es una forma
-    # habitual de tener sops, y pisarlo con brew dejaría dos.
-    morir "sops ${sops_v} es menor que ${SOPS_MAYOR_MINIMO}.${SOPS_MENOR_MINIMO}, y no salió de brew ($(command -v sops)). Con uno más viejo, 'sl auth init' corta: es desde ${SOPS_MAYOR_MINIMO}.${SOPS_MENOR_MINIMO} que sops sabe descifrar con tu clave SSH. Actualizalo por donde lo instalaste (o bajá el binario de github.com/getsops/sops/releases) y volvé a correr este script."
+    # habitual de tener sops, y pisarlo dejaría dos.
+    morir "sops ${sops_v} es menor que ${SOPS_MAYOR_MINIMO}.${SOPS_MENOR_MINIMO}, y no salió de ${DE_DONDE} ($(command -v sops)). Con uno más viejo, 'sl auth init' corta: es desde ${SOPS_MAYOR_MINIMO}.${SOPS_MENOR_MINIMO} que sops sabe descifrar con tu clave SSH. Actualizalo por donde lo instalaste (o bajá el binario de github.com/getsops/sops/releases) y volvé a correr este script."
   fi
 else
   aviso "sops — no está"
   FALTAN+=("sops")
 fi
 
-# node necesita, además de existir, ser >= 24. Y si no salió de brew (nvm, fnm,
-# volta, asdf), no es este script el que lo tiene que tocar.
+# node necesita, además de existir, ser >= 24. Y si no salió de acá (nvm, fnm,
+# volta, asdf, apt), no es este script el que lo tiene que tocar.
 if command -v node >/dev/null 2>&1; then
   node_v="$(node -v 2>/dev/null | tr -d 'v')"
   node_mayor="${node_v%%.*}"
   if [[ "${node_mayor:-0}" -ge "$NODE_MAYOR_MINIMO" ]]; then
     ok "node — v${node_v}"
-  elif [[ "$(command -v node)" == "$(brew --prefix)"/* ]]; then
+  elif es_nuestro node; then
     aviso "node — v${node_v}, y hace falta >= ${NODE_MAYOR_MINIMO}"
     ACTUALIZAR+=("node")
   else
-    morir "node v${node_v} es menor que ${NODE_MAYOR_MINIMO}, y no salió de brew ($(command -v node)). Actualizalo con el manejador que lo instaló (nvm/fnm/volta/asdf) y volvé a correr este script."
+    morir "node v${node_v} es menor que ${NODE_MAYOR_MINIMO}, y no salió de ${DE_DONDE} ($(command -v node)). Actualizalo con el manejador que lo instaló (nvm/fnm/volta/asdf/apt) y volvé a correr este script."
   fi
 else
   aviso "node — no está"
   FALTAN+=("node")
 fi
 
+# ── Linux: bajar, verificar, instalar ────────────────────────────────────────
+
+# El sha256 pineado de una herramienta para esta arquitectura (GH, SOPS, …).
+sha_pineado() { local var="${1}_SHA256_${ARCH}"; printf '%s' "${!var}"; }
+
+# Baja $1 a $3 y lo compara contra $2. Si no coincide, corta ANTES de instalar.
+bajar_verificado() {
+  local url="$1" esperado="$2" destino="$3" real
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$destino" "$url" ||
+    morir "No pude bajar ${url}. Esta herramienta no la instalé."
+  real="$(sha256sum "$destino" | cut -d' ' -f1)"
+  [[ "$real" == "$esperado" ]] ||
+    morir "El sha256 de ${url} no coincide con el pineado en este script (esperaba ${esperado}, bajé ${real}). Esta herramienta no la instalé."
+}
+
+describir_linux() {
+  case "$1" in
+    gh)   printf 'gh %s → %s/gh' "$GH_VERSION" "$LINUX_BIN_DIR" ;;
+    sops) printf 'sops %s → %s/sops' "$SOPS_VERSION" "$LINUX_BIN_DIR" ;;
+    age)  printf 'age %s → %s/age y age-keygen' "$AGE_VERSION" "$LINUX_BIN_DIR" ;;
+    node) printf 'node %s → %s/node-v%s (node, npm, npx y corepack enlazados en %s)' \
+            "$NODE_VERSION" "$LINUX_TOOLS_DIR" "$NODE_VERSION" "$LINUX_BIN_DIR" ;;
+  esac
+}
+
+instalar_linux() {
+  local h="$1" tmp node_arch b
+  tmp="$(mktemp -d)"
+  mkdir -p "$LINUX_BIN_DIR"
+  case "$h" in
+    gh)
+      bajar_verificado "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${ARCH}.tar.gz" \
+        "$(sha_pineado GH)" "$tmp/gh.tar.gz"
+      tar -xzf "$tmp/gh.tar.gz" -C "$tmp"
+      install -m 0755 "$tmp/gh_${GH_VERSION}_linux_${ARCH}/bin/gh" "$LINUX_BIN_DIR/gh"
+      ;;
+    sops)
+      bajar_verificado "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.${ARCH}" \
+        "$(sha_pineado SOPS)" "$tmp/sops"
+      install -m 0755 "$tmp/sops" "$LINUX_BIN_DIR/sops"
+      ;;
+    age)
+      bajar_verificado "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-linux-${ARCH}.tar.gz" \
+        "$(sha_pineado AGE)" "$tmp/age.tar.gz"
+      tar -xzf "$tmp/age.tar.gz" -C "$tmp"
+      install -m 0755 "$tmp/age/age" "$LINUX_BIN_DIR/age"
+      install -m 0755 "$tmp/age/age-keygen" "$LINUX_BIN_DIR/age-keygen"
+      ;;
+    node)
+      node_arch="$([[ "$ARCH" == "amd64" ]] && echo x64 || echo arm64)"
+      bajar_verificado "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
+        "$(sha_pineado NODE)" "$tmp/node.tar.xz"
+      mkdir -p "$LINUX_TOOLS_DIR"
+      tar -xJf "$tmp/node.tar.xz" -C "$tmp"
+      # Sólo se reemplaza el directorio de ESTA versión, que es nuestro.
+      rm -rf "${LINUX_TOOLS_DIR:?}/node-v${NODE_VERSION}"
+      mv "$tmp/node-v${NODE_VERSION}-linux-${node_arch}" "$LINUX_TOOLS_DIR/node-v${NODE_VERSION}"
+      for b in node npm npx corepack; do
+        ln -sfn "$LINUX_TOOLS_DIR/node-v${NODE_VERSION}/bin/$b" "$LINUX_BIN_DIR/$b"
+      done
+      ;;
+  esac
+  rm -rf "$tmp"
+  ok "$h — $(describir_linux "$h")"
+}
+
 if [[ ${#FALTAN[@]} -gt 0 || ${#ACTUALIZAR[@]} -gt 0 ]]; then
   info ""
-  [[ ${#FALTAN[@]} -eq 0 ]]     || info "Voy a correr:  brew install ${FALTAN[*]}"
-  [[ ${#ACTUALIZAR[@]} -eq 0 ]] || info "Voy a correr:  brew upgrade ${ACTUALIZAR[*]}"
+  if [[ "$SO" == "Darwin" ]]; then
+    [[ ${#FALTAN[@]} -eq 0 ]]     || info "Voy a correr:  brew install ${FALTAN[*]}"
+    [[ ${#ACTUALIZAR[@]} -eq 0 ]] || info "Voy a correr:  brew upgrade ${ACTUALIZAR[*]}"
+  else
+    for h in "${FALTAN[@]}" "${ACTUALIZAR[@]}"; do
+      info "Voy a bajar:  $(describir_linux "$h")"
+    done
+    info "              (de su release oficial, verificado contra el sha256 de este script)"
+  fi
   if confirmar "¿Lo hago?"; then
-    [[ ${#FALTAN[@]} -eq 0 ]]     || brew install "${FALTAN[@]}"
-    [[ ${#ACTUALIZAR[@]} -eq 0 ]] || brew upgrade "${ACTUALIZAR[@]}"
+    if [[ "$SO" == "Darwin" ]]; then
+      [[ ${#FALTAN[@]} -eq 0 ]]     || brew install "${FALTAN[@]}"
+      [[ ${#ACTUALIZAR[@]} -eq 0 ]] || brew upgrade "${ACTUALIZAR[@]}"
+    else
+      for h in "${FALTAN[@]}" "${ACTUALIZAR[@]}"; do
+        instalar_linux "$h"
+      done
+    fi
   else
     morir "$(
-      printf 'Sin esas herramientas no sigo. Cuando las tengas, volvé a correr este script:\n\n'
-      [[ ${#FALTAN[@]} -eq 0 ]]     || printf '    brew install %s\n' "${FALTAN[*]}"
-      [[ ${#ACTUALIZAR[@]} -eq 0 ]] || printf '    brew upgrade %s\n' "${ACTUALIZAR[*]}"
+      printf 'Sin esas herramientas no sigo. Cuando las tengas, volvé a correr este script'
+      if [[ "$SO" == "Darwin" ]]; then
+        printf ':\n\n'
+        [[ ${#FALTAN[@]} -eq 0 ]]     || printf '    brew install %s\n' "${FALTAN[*]}"
+        [[ ${#ACTUALIZAR[@]} -eq 0 ]] || printf '    brew upgrade %s\n' "${ACTUALIZAR[*]}"
+      else
+        printf ' (te las vuelve a ofrecer).'
+      fi
     )"
   fi
 else
@@ -266,8 +444,20 @@ fi
 
 titulo "2/5 · corepack (es lo que da yarn)"
 
+# En Linux, `corepack enable` deja el shim de yarn al lado del node. Si ese node
+# es el nuestro (fuera del PATH) o es de apt (no se puede escribir sin sudo), el
+# shim va a ~/.local/bin; con nvm/fnm queda donde siempre.
+corepack_args=()
+if [[ "$SO" == "Linux" ]] && command -v node >/dev/null 2>&1; then
+  node_bin_dir="$(dirname "$(readlink -f "$(command -v node)")")"
+  if es_nuestro node || [[ ! -w "$node_bin_dir" ]]; then
+    mkdir -p "$LINUX_BIN_DIR"
+    corepack_args=(--install-directory "$LINUX_BIN_DIR")
+  fi
+fi
+
 if command -v corepack >/dev/null 2>&1; then
-  if corepack enable >/dev/null 2>&1; then
+  if corepack enable ${corepack_args[@]+"${corepack_args[@]}"} >/dev/null 2>&1; then
     ok "corepack enable — listo"
     if command -v yarn >/dev/null 2>&1; then
       ok "yarn — $(command -v yarn)"
@@ -352,8 +542,22 @@ fi
 
 titulo "4/5 · CLI ${CLI_PAQUETE}@${CLI_VERSION}"
 
+# Desde la 2.x, `sl` sin terminal contesta con su sobre JSON
+# ({"command":"version",…,"data":{"version":"2.30.1"}}), y acá la salida va a
+# un pipe: hay que sacar la versión de adentro, o nunca coincide con el pin y el
+# CLI se reinstala en cada corrida. Una 1.x contesta la versión pelada.
+version_de_sl() {
+  local salida
+  salida="$(sl --version 2>/dev/null || true)"
+  if [[ "$salida" =~ \"version\":\"([^\"]+)\" ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf '%s' "$salida" | tr -d '[:space:]'
+  fi
+}
+
 version_instalada=""
-command -v sl >/dev/null 2>&1 && version_instalada="$(sl --version 2>/dev/null | tr -d '[:space:]' || true)"
+command -v sl >/dev/null 2>&1 && version_instalada="$(version_de_sl)"
 
 instalar_cli() {
   # El token se resuelve acá, se le pasa SÓLO al npm que lanzamos, y muere con
@@ -364,11 +568,24 @@ instalar_cli() {
   token="$(gh auth token 2>/dev/null || true)"
   [[ -n "$token" ]] || morir "gh no me devolvió un token. Corré: gh auth login -s read:packages"
 
+  # En Linux, un node de apt tiene el prefijo global en /usr, que sin sudo no se
+  # puede escribir: ahí el CLI va a ~/.local (bin en ~/.local/bin).
+  local prefijo=()
+  if [[ "$SO" == "Linux" ]] && [[ ! -w "$(npm prefix -g 2>/dev/null || echo /usr)" ]]; then
+    prefijo=(--prefix "$HOME/.local")
+  fi
+
   env \
     "npm_config_${CLI_PAQUETE%%/*}:registry=${CLI_REGISTRY}" \
     "npm_config_//npm.pkg.github.com/:_authToken=${token}" \
     "NODE_AUTH_TOKEN=${token}" \
-    npm install --global --no-fund --no-audit "${CLI_PAQUETE}@${CLI_VERSION}"
+    npm install --global --no-fund --no-audit ${prefijo[@]+"${prefijo[@]}"} "${CLI_PAQUETE}@${CLI_VERSION}"
+
+  # Con el node nuestro, npm deja `sl` en el bin de ese node, que no está en el
+  # PATH: se enlaza en ~/.local/bin, como node y npm.
+  if [[ "$SO" == "Linux" ]] && es_nuestro node && [[ -x "$(npm prefix -g)/bin/sl" ]]; then
+    ln -sfn "$(npm prefix -g)/bin/sl" "$LINUX_BIN_DIR/sl"
+  fi
 }
 
 if [[ "$version_instalada" == "$CLI_VERSION" ]]; then
@@ -389,7 +606,7 @@ else
         printf '  Está en: %s/bin\n' "$(npm prefix -g 2>/dev/null || echo '<npm prefix -g>')"
         printf '  Agregá ese directorio a tu PATH vos (este script no toca profiles) y volvé a correrlo.'
       )"
-    ok "sl $(sl --version 2>/dev/null | tr -d '[:space:]') — $(command -v sl)"
+    ok "sl $(version_de_sl) — $(command -v sl)"
   else
     morir "Sin el CLI no hay flota. Cuando quieras: npm install -g ${CLI_PAQUETE}@${CLI_VERSION}"
   fi
@@ -431,4 +648,11 @@ info "    git clone git@github.com:skylabs-digital/<repo>.git"
 info "    cd <repo> && sl setup"
 info ""
 info "Y si algo no cierra:  sl doctor"
+if [[ "$LINUX_BIN_EN_PATH" == "false" ]]; then
+  info ""
+  aviso "${LINUX_BIN_DIR} no está en tu PATH, y ahí quedó lo que instalé. Agregá"
+  aviso "esta línea a tu ~/.bashrc o ~/.zshrc (este script no toca profiles):"
+  info ""
+  info "    export PATH=\"\$HOME/.local/bin:\$PATH\""
+fi
 printf '\n'

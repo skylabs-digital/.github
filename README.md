@@ -45,9 +45,12 @@ A new machine, once:
 curl -fsSL https://raw.githubusercontent.com/skylabs-digital/.github/main/bootstrap.sh | bash
 ```
 
-Read it first (`… | less`): it checks brew, node, gh, sops and age and asks before installing
-anything, adds the `read:packages` scope to your `gh` token, installs a **pinned** version of the
-`sl` CLI, and runs `sl auth init`. It writes no secret and touches no shell profile.
+It runs on macOS and Linux. Read it first (`… | less`): it checks node, gh, sops and age and asks
+before installing anything — with brew on macOS; on Linux by downloading each tool's official
+release, pinned and verified against a sha256 written in the script, into `~/.local` (no `sudo`) —
+adds the `read:packages` and `admin:public_key` scopes to your `gh` token, installs a **pinned**
+version of the `sl` CLI, and offers `sl auth init`. It writes no secret and touches no shell
+profile (on Linux it tells you the `PATH` line to add if `~/.local/bin` is missing from it).
 
 A library's caller:
 
@@ -86,7 +89,8 @@ walkthrough are on the [docs site](https://docs.skylabs.digital/workflows/).
 - A change to a reusable lands on every consumer at once (they track `@main`). Try it from a
   branch first by pointing one caller at `@<branch>`.
 - A change to `bootstrap.sh` keeps its rules: readable header, pinned CLI, no secrets, no profile
-  edits, nothing installed without asking, no `sudo`.
+  edits, nothing installed without asking, no `sudo`. Bumping a Linux tool means its version
+  **and** both sha256 (amd64, arm64), taken from the release's own checksums file.
 
 ## 🚢 Releases
 
