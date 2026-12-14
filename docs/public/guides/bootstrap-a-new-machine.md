@@ -1,7 +1,7 @@
 ---
 title: Bootstrap a new machine
 sidebar_position: 2
-description: The one-line setup that leaves a new Mac with sl, and the rules that keep it safe.
+description: The one-line setup that leaves a new Mac or Linux laptop with sl, and the rules that keep it safe.
 ---
 
 # Bootstrap a new machine
@@ -19,7 +19,7 @@ Read it first — that is why it is public:
 curl -fsSL https://raw.githubusercontent.com/skylabs-digital/.github/main/bootstrap.sh | less
 ```
 
-macOS only. Do not run it with `sudo`; it refuses.
+It runs on macOS and Linux. Do not run it with `sudo`; it refuses.
 
 ## What it does
 
@@ -29,20 +29,36 @@ Every step is idempotent: running it again reinstalls nothing.
    anything missing it says so and **asks** before installing it with brew; an `sops` that is
    merely too old is offered as an upgrade, because `sl auth init` refuses to run below 3.10 —
    that is the version from which sops can decrypt with an SSH key. It does not install Homebrew
-   itself: that installer edits your shell profile, and this script never does.
+   itself: that installer edits your shell profile, and this script never does. On Linux, what is
+   missing is downloaded from its official release, pinned and verified against a sha256 written
+   in the script, into `~/.local`.
+   It also checks for **`psql`**, which `sl setup` uses to create each repo's database. It does
+   not install it (on Linux that takes `sudo`): if it is missing, the closing message gives the
+   command for your system, e.g. `sudo apt install postgresql-client` on Debian/Ubuntu or
+   `brew install libpq && brew link --force libpq` on macOS.
 2. `corepack enable`, which provides `yarn` (repos declare it in `packageManager`).
 3. `gh auth status`. No session: `gh auth login`, asking for the two scopes the fleet needs and
    `gh` does not grant by default. A session whose token is missing one:
    `gh auth refresh -s <the missing one>`.
     - **`read:packages`** — without it, installing from GitHub Packages answers `403` (step 4).
-    - **`admin:public_key`** — without it, `sl auth init` cannot upload your public key to your
-      GitHub account (step 5). On a fresh Mac the key has just been generated, so it is never
+    - **`admin:public_key`** — without it, your public SSH key cannot be uploaded to your GitHub
+      account (step 5). On a fresh machine the key has just been generated, so it is never
       there yet and the upload is always attempted.
 
    These are the two steps nobody remembers, and each one costs an afternoon.
 4. `npm install -g @skylabs-digital/cli@<pinned version>`, authenticated with the token
    `gh auth token` returns on your machine, at that moment.
-5. `sl auth init`: enrolls you as an operator. Your identity is your GitHub account, your key
+5. Your identity, chosen by your GitHub team (`gh api user/teams`; if it cannot be read, the
+   script asks):
+    - **Developers** (anyone not in `operators`) get a QA dev key. The script checks whether one
+      of your `~/.ssh/*.pub` is on `github.com/<login>.keys`, which is what `sl auth key` signs
+      with; offers `gh ssh-key add` for a local key that is not there, or tells you how to
+      generate one if you have none; then offers `sl registry sync && sl auth key --ttl 12h`.
+      Being in the `skylabs-digital/developers` team is the approval. The key lives 12 hours;
+      the same command mints the next one.
+    - **Operators** get `sl auth init`, described below.
+
+   `sl auth init` enrolls you as an operator. Your identity is your GitHub account, your key
    is one of your own SSH keys — `~/.ssh/id_ed25519` by default; it asks which one if you have
    several, and generates one without a passphrase if you have none. There is no Skylabs key of
    its own and no pull request to merge. It uploads that key to your GitHub account if it is not

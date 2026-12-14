@@ -24,6 +24,10 @@
 #      pasaría verde por acá para morir recién en el paso 5.
 #      `age` ya no genera ninguna identidad tuya, pero sigue en la lista, y hay
 #      un porqué: está escrito en la sección 1 (herramientas), más abajo.
+#      También mira que esté `psql`, que `sl setup` usa para crear la base de
+#      cada repo. Ése NO lo instala: en Linux sale del gestor de paquetes de la
+#      distro, que pide sudo. Si falta, te lo dice al final con el comando
+#      exacto para tu sistema (`sudo apt install postgresql-client`, …).
 #   2. `corepack enable` — es lo que da `yarn`; los repos lo declaran en
 #      `packageManager` y no traen yarn adentro.
 #   3. `gh auth status`. Si no hay sesión, `gh auth login` pidiendo los DOS
@@ -31,23 +35,30 @@
 #      pero al token le falta alguno, `gh auth refresh -s <el que falte>`:
 #        · `read:packages` — sin él, instalar el CLI desde GitHub Packages
 #          devuelve 403 (paso 4);
-#        · `admin:public_key` — sin él, `sl auth init` no puede subir tu clave
-#          pública a tu cuenta de GitHub (paso 5).
+#        · `admin:public_key` — sin él, no se puede subir tu clave pública
+#          SSH a tu cuenta de GitHub (paso 5, sea operador o developer).
 #      Son los dos pasos que hoy nadie sabe que existen, y cada uno se cobra
 #      una tarde.
 #   4. Instala el CLI de la flota, PINEADO a la versión de abajo (nunca `latest`),
 #      con el token que `gh auth token` resuelve en tu máquina, en el momento.
-#   5. Llama a `sl auth init`, que te da de alta como operador. Tu identidad es
-#      tu cuenta de GitHub, y tu clave es una SSH tuya —por defecto la de
-#      siempre, `~/.ssh/id_ed25519`—: con ella descifra sops y con ella entrás
-#      al bastión. No se genera ninguna clave age, y no hay ningún PR.
-#      La aprobación es estar en el team `skylabs-digital/operators`: si no
-#      estás, te dice a quién pedírselo y sale sin tocar nada. Si estás, elige
-#      tu clave (en una terminal te las lista, con las que no sirven y por qué,
-#      y genera una nueva sin passphrase si hace falta), la sube a tu cuenta de
-#      GitHub si no estaba, le pide a infra que corra su reconciliador —el que
-#      lee el team y reescribe el registro— y espera a que te sume y a que CI
-#      re-cifre, avisándote cuando ya podés descifrar.
+#   5. Tu identidad, según tu team en GitHub (`gh api user/teams`; si no se
+#      puede leer, te pregunta):
+#      · OPERADOR (team `skylabs-digital/operators`): llama a `sl auth init`,
+#        que te da de alta como operador. Tu identidad es tu cuenta de GitHub,
+#        y tu clave es una SSH tuya —por defecto la de siempre,
+#        `~/.ssh/id_ed25519`—: con ella descifra sops y con ella entrás al
+#        bastión. No se genera ninguna clave age, y no hay ningún PR. Elige tu
+#        clave (en una terminal te las lista, con las que no sirven y por qué,
+#        y genera una nueva sin passphrase si hace falta), la sube a tu cuenta
+#        de GitHub si no estaba, le pide a infra que corra su reconciliador
+#        —el que lee el team y reescribe el registro— y espera a que te sume y
+#        a que CI re-cifre, avisándote cuando ya podés descifrar.
+#      · DEVELOPER (cualquier otro): tu credencial es una dev key contra QA que
+#        da `sl auth key`, firmando con una clave SSH tuya que tiene que estar
+#        en tu cuenta de GitHub. Mira si alguna de `~/.ssh/*.pub` está en
+#        github.com/<login>.keys; si tenés una que no está, te ofrece subirla
+#        con `gh ssh-key add`; si no tenés ninguna, te dice cómo generarla.
+#        Después ofrece `sl registry sync` y `sl auth key --ttl 12h`.
 #
 # QUÉ INSTALA: sólo lo de arriba, y sólo lo que falte. En macOS todo con `brew`,
 # salvo el CLI, que va con `npm install -g`. Nada con `sudo`, en ningún sistema.
@@ -338,6 +349,38 @@ else
   FALTAN+=("node")
 fi
 
+# psql: `sl setup` crea la base de cada repo con él, y sin él corta con "could
+# not find `psql` on the PATH". No lo instalamos: en Linux sale del gestor de
+# paquetes de la distro, que pide sudo. Se avisa acá y se repite al final, con
+# el comando para tu sistema, igual que se hace con lo que no podemos instalar.
+comando_psql() {
+  local distro=""
+  if [[ "$SO" == "Darwin" ]]; then
+    printf 'brew install libpq && brew link --force libpq'
+    return
+  fi
+  if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091  # el archivo es de la máquina, no de este repo
+    distro="$(. /etc/os-release && printf ' %s %s ' "${ID:-}" "${ID_LIKE:-}")"
+  fi
+  case "$distro" in
+    *" debian "*|*" ubuntu "*)              printf 'sudo apt install postgresql-client' ;;
+    *" fedora "*|*" rhel "*|*" centos "*)   printf 'sudo dnf install postgresql' ;;
+    *" arch "*)                             printf 'sudo pacman -S postgresql' ;;
+    *" suse "*|*" opensuse "*)              printf 'sudo zypper install postgresql' ;;
+    *" alpine "*)                           printf 'sudo apk add postgresql-client' ;;
+    *) printf 'sudo apt install postgresql-client   (o el paquete del cliente de PostgreSQL de tu distro)' ;;
+  esac
+}
+PSQL_FALTA=false
+if command -v psql >/dev/null 2>&1; then
+  ok "psql — $(command -v psql)"
+else
+  PSQL_FALTA=true
+  aviso "psql — no está. Lo necesita 'sl setup' para crear la base; no lo instalo (pide sudo):"
+  aviso "  $(comando_psql)"
+fi
+
 # ── Linux: bajar, verificar, instalar ────────────────────────────────────────
 
 # El sha256 pineado de una herramienta para esta arquitectura (GH, SOPS, …).
@@ -523,7 +566,7 @@ elif [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
   aviso "Estás autenticado con un token de una variable de entorno (GH_TOKEN/GITHUB_TOKEN):"
   aviso "no lo puedo refrescar. Asegurate de que ese token tenga admin:public_key."
 else
-  aviso "Al token le falta el scope admin:public_key — sin él, 'sl auth init' no puede subir tu clave."
+  aviso "Al token le falta el scope admin:public_key — sin él, no se puede subir tu clave SSH a GitHub."
   info "Voy a correr:  gh auth refresh -s admin:public_key"
   if confirmar "¿Lo hago?"; then
     gh auth refresh -s admin:public_key <"${TTY_IN:-/dev/null}"
@@ -612,42 +655,155 @@ else
   fi
 fi
 
-# ── 5. identidad del operador ────────────────────────────────────────────────
+# ── 5. tu identidad: operador o developer ────────────────────────────────────
+#
+# Son dos altas distintas, y ofrecerle la equivocada a alguien es un error caro:
+# `sl auth init` es el alta de OPERADOR (sops, bastión, registro); un developer
+# necesita una dev key contra QA (`sl auth key`), que se firma con una clave SSH
+# suya cargada en GitHub. Lo decide el team: `operators` → operador; cualquier
+# otro → developer. `gh api user/teams` usa el scope `read:org`, que `gh auth
+# login` da por defecto; si igual no se puede leer, se pregunta.
 
-titulo "5/5 · Tu identidad de operador (sl auth init)"
+titulo "5/5 · Tu identidad en la flota"
 
-if [[ -f "$CONFIG_DIR/config.env" ]]; then
-  ok "Ya tenés $CONFIG_DIR/config.env: esta máquina ya pasó por el alta."
-  info "Quién sos, con qué clave y si el registro ya te lista, lo dice:  sl doctor"
-  if confirmar "¿Corro 'sl auth init' igual?"; then
-    sl auth init <"$TTY_IN"
+LOGIN="$(gh api user --jq .login 2>/dev/null || true)"
+ROL=""
+TEAMS=""
+if TEAMS="$(gh api --paginate user/teams \
+      --jq '.[] | select(.organization.login == "skylabs-digital") | .slug' 2>/dev/null)"; then
+  if grep -qx operators <<<"$TEAMS"; then
+    ROL="operador"
+  else
+    ROL="developer"
+  fi
+  ok "${LOGIN:-tu cuenta} — $([[ "$ROL" == "operador" ]] && echo "operador (team operators)" || echo "developer (no estás en el team operators)")"
+else
+  aviso "No pude leer tus teams en GitHub (gh api user/teams)."
+  if confirmar "¿Sos operador (team skylabs-digital/operators)?"; then
+    ROL="operador"
+  else
+    ROL="developer"
+  fi
+fi
+
+if [[ "$ROL" == "operador" ]]; then
+  if [[ -f "$CONFIG_DIR/config.env" ]]; then
+    ok "Ya tenés $CONFIG_DIR/config.env: esta máquina ya pasó por el alta."
+    info "Quién sos, con qué clave y si el registro ya te lista, lo dice:  sl doctor"
+    if confirmar "¿Corro 'sl auth init' igual?"; then
+      sl auth init <"$TTY_IN"
+    fi
+  else
+    info "'sl auth init' te da de alta como operador. Tu identidad es tu cuenta de"
+    info "GitHub y tu clave es una SSH tuya: por defecto ~/.ssh/id_ed25519, y si tenés"
+    info "varias te pregunta con cuál. La sube a tu cuenta si no estaba, le pide a infra"
+    info "que corra su reconciliador, y espera a que te sume al registro y a que CI"
+    info "re-cifre los secretos con tu clave."
+    info "La aprobación es estar en el team skylabs-digital/operators: si todavía no"
+    info "estás, te dice a quién pedírselo y sale sin tocar nada. No hay PR que mergear."
+    info "Hasta que el registro te liste y CI re-cifre, tu clave no descifra NADA."
+    if hay_terminal && confirmar "¿Lo corro ahora?"; then
+      sl auth init <"$TTY_IN"
+    else
+      aviso "Saltado. Cuando quieras, corré:  sl auth init"
+    fi
   fi
 else
-  info "'sl auth init' te da de alta como operador. Tu identidad es tu cuenta de"
-  info "GitHub y tu clave es una SSH tuya: por defecto ~/.ssh/id_ed25519, y si tenés"
-  info "varias te pregunta con cuál. La sube a tu cuenta si no estaba, le pide a infra"
-  info "que corra su reconciliador, y espera a que te sume al registro y a que CI"
-  info "re-cifre los secretos con tu clave."
-  info "La aprobación es estar en el team skylabs-digital/operators: si todavía no"
-  info "estás, te dice a quién pedírselo y sale sin tocar nada. No hay PR que mergear."
-  info "Hasta que el registro te liste y CI re-cifre, tu clave no descifra NADA."
-  if hay_terminal && confirmar "¿Lo corro ahora?"; then
-    sl auth init <"$TTY_IN"
+  info "Tu credencial es una dev key contra QA: la da 'sl auth key', firmando con una"
+  info "clave SSH tuya que tiene que estar cargada en tu cuenta de GitHub. ('sl auth init'"
+  info "es el alta de operador: no la necesitás.)"
+  if [[ -n "$TEAMS" ]] && ! grep -qx developers <<<"$TEAMS"; then
+    aviso "No estás en el team skylabs-digital/developers, y estar ahí ES la aprobación de"
+    aviso "la dev key: pedile a un admin de la org que te sume antes de 'sl auth key'."
+  fi
+
+  # ¿Alguna de tus claves públicas está en github.com/<login>.keys? Es el mismo
+  # endpoint público del que el hub las baja para verificar la firma, así que no
+  # pide ningún scope. Se compara el material de la clave, no el comentario.
+  publicadas=""
+  if [[ -n "$LOGIN" ]]; then
+    publicadas="$(curl -fsSL --proto '=https' --tlsv1.2 "https://github.com/${LOGIN}.keys" 2>/dev/null || true)"
+  fi
+  clave_ok=""
+  clave_local=""
+  for pub in "$HOME"/.ssh/*.pub; do
+    [[ -f "$pub" ]] || continue
+    material="$(awk '{print $2; exit}' "$pub" 2>/dev/null || true)"
+    [[ -n "$material" ]] || continue
+    if [[ -n "$publicadas" ]] && grep -qF -- "$material" <<<"$publicadas"; then
+      clave_ok="$pub"
+      break
+    fi
+    # Si hay que subir una, la de siempre primero.
+    if [[ -z "$clave_local" || "$pub" == */id_ed25519.pub ]]; then
+      clave_local="$pub"
+    fi
+  done
+
+  titulo_clave="skylabs $(uname -n 2>/dev/null || echo laptop)"
+  if [[ -n "$clave_ok" ]]; then
+    ok "Tu clave ${clave_ok} está en github.com/${LOGIN}.keys."
+  elif [[ -z "$LOGIN" ]]; then
+    aviso "No sé tu login de GitHub, así que no pude ver si tu clave SSH está en tu cuenta."
+  elif [[ -n "$clave_local" ]]; then
+    aviso "Ninguna de tus claves de ~/.ssh está en github.com/${LOGIN}.keys."
+    info "Voy a correr:  gh ssh-key add ${clave_local} --title \"${titulo_clave}\""
+    if confirmar "¿Lo hago?" && gh ssh-key add "$clave_local" --title "$titulo_clave" <"${TTY_IN:-/dev/null}"; then
+      ok "Subida: ${clave_local}."
+      clave_ok="$clave_local"
+    else
+      aviso "Sin subir. Subila vos con el comando de arriba, o en https://github.com/settings/keys."
+    fi
   else
-    aviso "Saltado. Cuando quieras, corré:  sl auth init"
+    aviso "No tenés ninguna clave SSH en ~/.ssh. Generá una y subila a tu cuenta:"
+    info ""
+    info "    ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519"
+    info "    gh ssh-key add ~/.ssh/id_ed25519.pub --title \"${titulo_clave}\""
+    info ""
+    info "y después volvé a correr este script."
+  fi
+
+  # `sl registry sync` va antes porque, en una máquina sin `infra` al lado,
+  # `sl auth key` no encuentra el registro de la plataforma y corta.
+  info "La dev key vive 12 horas (--ttl 12h): cuando venza, el mismo comando te da otra."
+  if [[ -n "$clave_ok" ]]; then
+    info "Voy a correr:  sl registry sync && sl auth key --ttl 12h"
+    if hay_terminal && confirmar "¿Lo corro ahora?"; then
+      if sl registry sync <"$TTY_IN" && sl auth key --ttl 12h <"$TTY_IN"; then
+        ok "Dev key lista."
+      else
+        aviso "No salió. Lo que dijo arriba es el porqué; cuando lo arregles, corré:"
+        aviso "  sl registry sync && sl auth key --ttl 12h"
+      fi
+    else
+      aviso "Saltado. Cuando quieras, corré:  sl registry sync && sl auth key --ttl 12h"
+    fi
+  else
+    aviso "Con la clave en tu cuenta, corré:  sl registry sync && sl auth key --ttl 12h"
   fi
 fi
 
 # ── cierre ───────────────────────────────────────────────────────────────────
 
 titulo "Listo."
-info "Una vez que el registro te liste y CI haya re-cifrado —'sl doctor' te lo dice—,"
-info "cada repo se alista con un comando:"
+if [[ "$ROL" == "operador" ]]; then
+  info "Una vez que el registro te liste y CI haya re-cifrado —'sl doctor' te lo dice—,"
+  info "cada repo se alista con un comando:"
+else
+  info "Con tu dev key —'sl auth key ls' te la muestra—, cada repo se alista con un comando:"
+fi
 info ""
 info "    git clone git@github.com:skylabs-digital/<repo>.git"
 info "    cd <repo> && sl setup"
 info ""
 info "Y si algo no cierra:  sl doctor"
+if [[ "$PSQL_FALTA" == "true" ]]; then
+  info ""
+  aviso "Falta psql, y sin él 'sl setup' no puede crear la base. Instalalo vos (pide sudo,"
+  aviso "y este script no usa sudo):"
+  info ""
+  info "    $(comando_psql)"
+fi
 if [[ "$LINUX_BIN_EN_PATH" == "false" ]]; then
   info ""
   aviso "${LINUX_BIN_DIR} no está en tu PATH, y ahí quedó lo que instalé. Agregá"

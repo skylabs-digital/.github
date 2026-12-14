@@ -49,8 +49,11 @@ It runs on macOS and Linux. Read it first (`… | less`): it checks node, gh, so
 before installing anything — with brew on macOS; on Linux by downloading each tool's official
 release, pinned and verified against a sha256 written in the script, into `~/.local` (no `sudo`) —
 adds the `read:packages` and `admin:public_key` scopes to your `gh` token, installs a **pinned**
-version of the `sl` CLI, and offers `sl auth init`. It writes no secret and touches no shell
-profile (on Linux it tells you the `PATH` line to add if `~/.local/bin` is missing from it).
+version of the `sl` CLI, and then, by your GitHub team, offers `sl auth init` (operators) or
+`sl auth key --ttl 12h` (everyone else, after checking that one of your SSH keys is on your GitHub
+account). It also checks for `psql`, which `sl setup` needs, and since installing it takes `sudo`
+it only prints the command for your system. It writes no secret and touches no shell profile (on
+Linux it tells you the `PATH` line to add if `~/.local/bin` is missing from it).
 
 A library's caller:
 
