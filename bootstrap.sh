@@ -349,6 +349,13 @@ else
   FALTAN+=("node")
 fi
 
+# corepack: node lo traía adentro hasta la 24; el de brew (26) ya no, y sin él
+# no hay yarn. En Linux viene con el node que pinea este script.
+if [[ "$SO" == "Darwin" ]] && ! command -v corepack >/dev/null 2>&1 && ! command -v yarn >/dev/null 2>&1; then
+  aviso "corepack — no está"
+  FALTAN+=("corepack")
+fi
+
 # psql: `sl setup` crea la base de cada repo con él, y sin él corta con "could
 # not find `psql` on the PATH". No lo instalamos: en Linux sale del gestor de
 # paquetes de la distro, que pide sudo. Se avisa acá y se repite al final, con
@@ -460,8 +467,11 @@ if [[ ${#FALTAN[@]} -gt 0 || ${#ACTUALIZAR[@]} -gt 0 ]]; then
   fi
   if confirmar "¿Lo hago?"; then
     if [[ "$SO" == "Darwin" ]]; then
-      [[ ${#FALTAN[@]} -eq 0 ]]     || brew install "${FALTAN[@]}"
-      [[ ${#ACTUALIZAR[@]} -eq 0 ]] || brew upgrade "${ACTUALIZAR[@]}"
+      # `</dev/null`: con `curl … | bash` el stdin es ESTE script. brew (o algo
+      # que lanza) lo lee, se come lo que falta y bash termina acá, en 0 y sin
+      # decir nada. Medido en una Mac limpia el 2026-12-16.
+      [[ ${#FALTAN[@]} -eq 0 ]]     || brew install "${FALTAN[@]}" </dev/null
+      [[ ${#ACTUALIZAR[@]} -eq 0 ]] || brew upgrade "${ACTUALIZAR[@]}" </dev/null
     else
       for h in "${FALTAN[@]}" "${ACTUALIZAR[@]}"; do
         instalar_linux "$h"
@@ -510,7 +520,11 @@ if command -v corepack >/dev/null 2>&1; then
     aviso "Sin yarn, 'sl setup' no va a poder instalar dependencias."
   fi
 else
-  aviso "No encontré corepack, que viene con node. Revisá tu instalación de node."
+  if command -v yarn >/dev/null 2>&1; then
+    ok "yarn — $(command -v yarn)"
+  else
+    aviso "No encontré corepack, y sin él no hay yarn. Instalalo con: npm install -g corepack"
+  fi
 fi
 
 # ── 3. sesión de gh y los scopes que no vienen solos ─────────────────────────
