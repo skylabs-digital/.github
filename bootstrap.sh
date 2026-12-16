@@ -363,7 +363,9 @@ fi
 comando_psql() {
   local distro=""
   if [[ "$SO" == "Darwin" ]]; then
-    printf 'brew install libpq && brew link --force libpq'
+    # Trae psql, y también el servidor y el Redis que `sl setup` arranca. Con
+    # `libpq` sola faltarían esos dos, y su `brew link` choca con postgresql@16.
+    printf 'brew install postgresql@16 redis'
     return
   fi
   if [[ -r /etc/os-release ]]; then
@@ -384,7 +386,7 @@ if command -v psql >/dev/null 2>&1; then
   ok "psql — $(command -v psql)"
 else
   PSQL_FALTA=true
-  aviso "psql — no está. Lo necesita 'sl setup' para crear la base; no lo instalo (pide sudo):"
+  aviso "psql — no está. Lo necesita 'sl setup' para crear la base; este script no lo instala:"
   aviso "  $(comando_psql)"
 fi
 
@@ -813,8 +815,7 @@ info ""
 info "Y si algo no cierra:  sl doctor"
 if [[ "$PSQL_FALTA" == "true" ]]; then
   info ""
-  aviso "Falta psql, y sin él 'sl setup' no puede crear la base. Instalalo vos (pide sudo,"
-  aviso "y este script no usa sudo):"
+  aviso "Falta psql, y sin él 'sl setup' no puede crear la base. Instalalo vos:"
   info ""
   info "    $(comando_psql)"
 fi
