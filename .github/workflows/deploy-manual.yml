@@ -252,6 +252,11 @@ jobs:
     environment: ${{ inputs.environment }}
     permissions:
       contents: read
+      # `sl deploy prod` proves it runs in Actions with this job's OIDC token
+      # (cli#180): GITHUB_ACTIONS + GITHUB_RUN_ID alone can be exported by any
+      # local process. Every caller grants it first (idachu#361, kommi#403,
+      # resuelto#669, noten#317, fisto#146).
+      id-token: write
     # Un `sl deploy` colgado contra un droplet retendría un runner self-hosted
     # hasta que alguien lo mate a mano. Un deploy real son minutos; 45 cubre el
     # completo (migraciones + servicios + borde + monitoreo) y, si falla, el
