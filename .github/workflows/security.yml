@@ -259,7 +259,9 @@ jobs:
     # Runs only on push/schedule events, never on pull_request.
     # PRs are covered by osv-scan on package lockfiles; container builds are expensive (~5-10 min/image).
     if: ${{ inputs.docker-images != '[]' && github.event_name != 'pull_request' }}
-    name: Grype (${{ matrix.image.name }})
+    # Named after both stages: the image is built in here, so this check also goes
+    # red when nothing was scanned. "Report a failed image build" says which it was.
+    name: Image build + Grype (${{ matrix.image.name }})
     runs-on: [self-hosted, linux, x64, skylabs]
     # Reads the checkout; the scanners need nothing else.
     permissions:
@@ -329,6 +331,7 @@ jobs:
         uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd  # v3.11.1
 
       - name: Build image (local, no push)
+        id: build
         uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f  # v6.18.0
         with:
           context: ${{ matrix.image.context }}
@@ -340,6 +343,21 @@ jobs:
             BUILD_COMMIT=${{ github.sha }}
           secrets: |
             npm_token=${{ steps.npm.outputs.token }}
+
+      # An image that does not build is a Dockerfile or dependency problem, not a
+      # vulnerability: say so in the annotation and the summary, where it is read.
+      - name: Report a failed image build
+        if: failure() && steps.build.outcome == 'failure'
+        env:
+          IMAGE: ${{ matrix.image.name }}
+          DOCKERFILE: ${{ matrix.image.dockerfile }}
+        run: |
+          echo "::error title=Image build failed (${IMAGE})::${DOCKERFILE} did not build. Grype did not run: this is not a vulnerability. See the step \"Build image\"."
+          {
+            echo "## Image build failed: ${IMAGE}"
+            echo
+            echo "\`${DOCKERFILE}\` did not build, so Grype did not run. This is not a vulnerability."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # The release tarball with a pinned checksum, into $RUNNER_TEMP. It used
       # to be `curl …/install.sh | sh -s -- -b /usr/local/bin`: a script run
