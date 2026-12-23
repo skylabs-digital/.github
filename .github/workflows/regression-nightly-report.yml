@@ -1,0 +1,98 @@
+name: Regression nightly report (reusable)
+
+# ============================================================================
+# What a repo does with the result of its nightly full regression: ONE rolling
+# issue labelled `ci:nightly`. A red night, or a green one with flaky tests,
+# opens it or adds a comment; a green night with no flaky test closes it.
+#
+# Only the report lives here. The nightly itself is the repo's own
+# regression-full.yml, so its inputs are written once and its runs are recorded
+# under ci-nightly.yml, where the prod gate and the timings look for them.
+#
+# ----------------------------------------------------------------------------
+# HOW A CONSUMING REPO CALLS THIS (`.github/workflows/ci-nightly.yml`):
+#
+#   name: CI — Nightly (full regression)
+#   on:
+#     schedule:
+#       - cron: '0 3 * * *'
+#     workflow_dispatch:
+#   permissions: {}
+#   concurrency:
+#     group: ci-nightly-${{ github.ref }}
+#     cancel-in-progress: false
+#   jobs:
+#     regression:
+#       uses: ./.github/workflows/regression-full.yml
+#       permissions:
+#         contents: read
+#       secrets: inherit
+#     report:
+#       needs: [regression]
+#       if: always() && github.ref == 'refs/heads/main'
+#       uses: skylabs-digital/.github/.github/workflows/regression-nightly-report.yml@main
+#       permissions:
+#         issues: write
+#       with:
+#         result: ${{ needs.regression.result }}
+# ============================================================================
+
+on:
+  workflow_call:
+    inputs:
+      result:
+        description: 'The `result` of the job that ran the full regression'
+        type: string
+        required: true
+
+jobs:
+  report:
+    name: Report (rolling issue)
+    # No checkout, no install: a hosted runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Download the regression report
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: regression-report
+          path: regression-out
+      - name: Update the rolling issue
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd  # v8.0.0
+        env:
+          RESULT: ${{ inputs.result }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            let report = null;
+            try { report = JSON.parse(fs.readFileSync('regression-out/regression-report.json', 'utf8')); } catch {}
+            const summary = fs.existsSync('regression-out/regression-summary.md')
+              ? fs.readFileSync('regression-out/regression-summary.md', 'utf8') : '(no report)';
+            const flaky = (report?.flaky ?? []).length;
+            const green = process.env.RESULT === 'success';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const date = new Date().toISOString().slice(0, 10);
+            const { data: open } = await github.rest.issues.listForRepo({
+              ...context.repo, state: 'open', labels: 'ci:nightly', per_page: 1,
+            });
+            if (green && flaky === 0) {
+              for (const issue of open) {
+                await github.rest.issues.createComment({ ...context.repo, issue_number: issue.number,
+                  body: `Green again with no flaky test as of ${date}: ${runUrl}` });
+                await github.rest.issues.update({ ...context.repo, issue_number: issue.number, state: 'closed' });
+              }
+              return;
+            }
+            const headline = green ? `${flaky} flaky test(s) on a green night` : `the nightly regression is ${process.env.RESULT}`;
+            // An issue body holds 65536 characters.
+            const body = `**${date}** — ${headline}: ${runUrl}\n\n${summary.slice(0, 60000)}`;
+            if (open.length > 0) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: open[0].number, body });
+            } else {
+              await github.rest.issues.create({ ...context.repo, title: `CI nightly: ${headline}`,
+                labels: ['ci:nightly'], body });
+            }
+            core.notice(headline);

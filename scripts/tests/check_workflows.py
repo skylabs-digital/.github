@@ -293,6 +293,8 @@ def check_untrusted_checkouts_keep_no_token(wfs: dict[str, dict]) -> list[str]:
     pr_jobs = {("app-release.yml", j) for j in ("matrix", "static-checks", "cac-plan")}
     pr_jobs |= {("lib-release.yml", j) for j in ("ci", "mutation")}
     pr_jobs |= {("security.yml", j) for j in ("osv-scan", "secrets-scan", "docker-scan")}
+    pr_jobs |= {("regression-pr.yml", "select"), ("regression-full.yml", "plan"),
+                ("regression-run.yml", "slice"), ("regression-run.yml", "merge")}
     errors = []
     for name, wf in wfs.items():
         for job_id, job in jobs(wf).items():
@@ -401,6 +403,49 @@ def check_every_sl_deploy_says_yes(wfs: dict[str, dict]) -> list[str]:
     return errors
 
 
+# Steps of the regression reusables that may be skipped or fail quietly, and
+# why. Anything else conditional is a way for a red regression to read green.
+REGRESSION_OPTIONAL_STEPS = {
+    # Timings only decide how the jobs are packed, never what is selected.
+    "Find the latest measured timings", "Download them",
+    # Nothing to set up / no browser layer: the tests themselves fail without.
+    "Set up the app", "Install the browsers",
+    # Reporting, after the step that decides.
+    "Upload the job report", "Upload the failure artifacts", "Summarize",
+    "Upload the merged report", "Upload the measured timings",
+}
+
+
+def check_regression_fails_closed(wfs: dict[str, dict]) -> list[str]:
+    """The regression reusables end in ONE verdict that always runs and that
+    no input reaches; the merge always runs and expects one report per job."""
+    errors = []
+    pr, full, run = (wfs[f"regression-{n}.yml"] for n in ("pr", "full", "run"))
+    verdict = jobs(pr).get("verdict") or {}
+    if verdict.get("if") != "always() && github.actor != 'dependabot[bot]'":
+        errors.append(f"regression-pr.yml:verdict: `if:` is {verdict.get('if')!r}")
+    if set(verdict.get("needs") or []) != set(jobs(pr)) - {"verdict"}:
+        errors.append("regression-pr.yml:verdict: does not need every other job")
+    if "inputs." in yaml.safe_dump(verdict):
+        errors.append("regression-pr.yml:verdict: reads an input")
+    merge = jobs(run).get("merge") or {}
+    if merge.get("if") != "always()":
+        errors.append(f"regression-run.yml:merge: `if:` is {merge.get('if')!r}, want always()")
+    if not any(re.search(r"yarn regression merge .*--expect", str(s.get("run", ""))) for s in steps(merge)):
+        errors.append("regression-run.yml:merge: merges without --expect")
+    for name, wf in (("regression-pr.yml", pr), ("regression-full.yml", full), ("regression-run.yml", run)):
+        for job_id, job in jobs(wf).items():
+            if "inputs." in str(job.get("if", "")):
+                errors.append(f"{name}:{job_id}: an input decides whether the job runs")
+            if "continue-on-error" in job:
+                errors.append(f"{name}:{job_id}: continue-on-error on a job")
+            for s in steps(job):
+                step = s.get("name") or s.get("uses") or s.get("run")
+                if ("if" in s or "continue-on-error" in s) and step not in REGRESSION_OPTIONAL_STEPS:
+                    errors.append(f"{name}:{job_id}:{step}: conditional or allowed to fail")
+    return errors
+
+
 CHECKS = [
     check_parses,
     check_actions_pinned_by_sha,
@@ -419,6 +464,7 @@ CHECKS = [
     check_no_expressions_in_shell,
     check_installs_prefer_the_read_token,
     check_every_sl_deploy_says_yes,
+    check_regression_fails_closed,
 ]
 
 

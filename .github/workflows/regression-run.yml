@@ -1,0 +1,296 @@
+name: Regression run (internal reusable)
+
+# ============================================================================
+# The half that regression-pr.yml and regression-full.yml share: a matrix of
+# `yarn regression <args>` jobs and the merge of their reports. Repos call
+# those two, never this one.
+#
+# Each matrix job gets its own Postgres 16 and, with `redis-image`, its own
+# Redis, on host ports the runner picks: a fixed port would turn the run red
+# when two jobs share a host. The kit's harness attaches to them through
+# REGRESSION_PG_URL / REGRESSION_REDIS_URL.
+#
+# Fails closed: the merge runs `if: always()` with `--expect <jobs>`, so a job
+# that left no report is a failed test and not a missing line.
+# ============================================================================
+
+on:
+  workflow_call:
+    inputs:
+      scope:
+        description: 'pr | full. `full` also uploads the measured timings.'
+        type: string
+        required: true
+      matrix:
+        description: 'JSON { jobs: [{ name, args, ui }] } from `yarn regression select` or `plan`'
+        type: string
+        required: true
+      node-version:
+        description: 'Node version'
+        type: string
+        default: '24'
+      runner-labels:
+        description: 'JSON array of runner labels for the jobs that install the repo and run its tests'
+        type: string
+        default: '["self-hosted","linux","x64","skylabs"]'
+      run-timeout-minutes:
+        description: 'Ceiling of one matrix job. The selection packs jobs far below it.'
+        type: number
+        default: 40
+      redis-image:
+        description: 'Redis-protocol service image, e.g. valkey/valkey:8-alpine. Empty = no such service, and REGRESSION_REDIS_URL is not set.'
+        type: string
+        default: ''
+      postgres-initdb-args:
+        description: 'POSTGRES_INITDB_ARGS of the Postgres 16 service (a locale provider, an encoding). Empty = the image default.'
+        type: string
+        default: ''
+      setup-command:
+        description: 'Shell run after the install and before the tests: build a workspace the tests import, start one more server. Reads REGRESSION_SCOPE (pr | full) and REGRESSION_JOB_INDEX; may append to $GITHUB_ENV. Empty = skipped.'
+        type: string
+        default: ''
+      playwright-install-command:
+        description: 'Shell that installs the browsers, run only in the jobs that hold a browser layer.'
+        type: string
+        default: 'yarn playwright install --with-deps chromium'
+      env-json:
+        description: 'JSON object of NON-SECRET variables for the setup and the tests. String values; reserved names (REGRESSION_*, GITHUB_*, ...) are refused.'
+        type: string
+        default: '{}'
+      failure-artifacts:
+        description: 'Paths, one per line, uploaded when a matrix job fails (traces, server logs). Empty = nothing.'
+        type: string
+        default: ''
+    secrets:
+      GHCR_TOKEN:
+        description: 'Token with read:packages for the private @skylabs-digital/* npm deps'
+        required: false
+      NPM_READ_TOKEN:
+        description: 'Read-only token (read:packages), preferred over GHCR_TOKEN when the org defines it.'
+        required: false
+
+env:
+  HUSKY: 0
+
+jobs:
+  slice:
+    name: ${{ matrix.name }}
+    runs-on: ${{ fromJson(inputs.runner-labels) }}
+    timeout-minutes: ${{ inputs.run-timeout-minutes }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.matrix).jobs }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_INITDB_ARGS: ${{ inputs.postgres-initdb-args }}
+        ports:
+          - 5432
+        # A real query over TCP: `pg_isready` also says yes to the image's
+        # temporary init server and to a server that refuses the session.
+        options: >-
+          --health-cmd "psql -h 127.0.0.1 -U postgres -tAc 'select 1' | grep -qx 1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        # An empty image means GitHub does not start the service.
+        image: ${{ inputs.redis-image }}
+        ports:
+          - 6379
+        # `redis-cli ping` alone exits 0 while the server still answers LOADING.
+        # The Valkey image ships `redis-cli` too.
+        options: >-
+          --health-cmd "redis-cli ping | grep -qx PONG"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+      - run: corepack enable
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Install
+        run: yarn install --immutable
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_READ_TOKEN || secrets.GHCR_TOKEN }}
+      # A service container takes no `postgres` arguments: more connections
+      # (every Vitest worker holds some) and no durability go through ALTER
+      # SYSTEM and a restart, with the psql of the image.
+      - name: Point the harness at the service containers
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          INITDB_ARGS: ${{ inputs.postgres-initdb-args }}
+          REDIS_IMAGE: ${{ inputs.redis-image }}
+          REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
+        run: |
+          docker exec "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET max_connections = 300" \
+            -c "ALTER SYSTEM SET fsync = off" \
+            -c "ALTER SYSTEM SET synchronous_commit = off" \
+            -c "ALTER SYSTEM SET full_page_writes = off"
+          docker restart "$PG_CONTAINER"
+          ready=no
+          for _ in $(seq 1 30); do
+            if docker exec "$PG_CONTAINER" pg_isready -U postgres -h 127.0.0.1; then ready=yes; break; fi
+            sleep 1
+          done
+          if [ "$ready" != yes ]; then
+            echo "::error::postgres did not come back after the restart (30 s)"
+            exit 1
+          fi
+          # The cluster is the one the repo described, not the image default.
+          if [[ "$INITDB_ARGS" == *--locale-provider=icu* ]]; then
+            provider=$(docker exec "$PG_CONTAINER" psql -h 127.0.0.1 -U postgres -tAc "select datlocprovider from pg_database where datname = 'postgres'")
+            if [ "$provider" != i ]; then
+              echo "::error::postgres-initdb-args asks for ICU, the cluster has provider '$provider'"
+              exit 1
+            fi
+          fi
+          # An ephemeral port may change with the restart: read it again.
+          pg_port=$(docker port "$PG_CONTAINER" 5432/tcp | head -n1 | sed 's/.*://')
+          [ -n "$pg_port" ] || { echo "::error::postgres has no host port"; exit 1; }
+          echo "REGRESSION_PG_URL=postgresql://postgres:postgres@127.0.0.1:${pg_port}/postgres" >> "$GITHUB_ENV"
+          if [ -n "$REDIS_IMAGE" ]; then
+            [ -n "$REDIS_PORT" ] || { echo "::error::the redis service has no host port"; exit 1; }
+            echo "REGRESSION_REDIS_URL=redis://127.0.0.1:${REDIS_PORT}" >> "$GITHUB_ENV"
+          fi
+      - name: Export the app environment
+        env:
+          APP_ENV_JSON: ${{ inputs.env-json }}
+        run: |
+          node <<'JS'
+            const { appendFileSync } = require("node:fs");
+            const stop = (m) => { console.error(`::error::env-json: ${m}`); process.exit(1); };
+            let vars;
+            try { vars = JSON.parse(process.env.APP_ENV_JSON); } catch { stop("not valid JSON"); }
+            if (vars === null || typeof vars !== "object" || Array.isArray(vars)) stop("not a JSON object");
+            // The harness, the runner and the loader are not the caller's to set.
+            const reserved = /^(REGRESSION_|GITHUB_|RUNNER_|ACTIONS_|LD_|(CI|PATH|HOME|NODE_OPTIONS|NODE_AUTH_TOKEN|BASH_ENV)$)/;
+            let out = "";
+            for (const [name, value] of Object.entries(vars)) {
+              if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) stop(`"${name}" is not a variable name`);
+              if (reserved.test(name)) stop(`${name} is reserved`);
+              if (typeof value !== "string") stop(`${name} is not a string`);
+              if (/[\r\n]/.test(value)) stop(`${name} has a line break`);
+              out += `${name}=${value}\n`;
+            }
+            appendFileSync(process.env.GITHUB_ENV, out);
+            console.log(`exported: ${Object.keys(vars).join(", ") || "nothing"}`);
+          JS
+      - name: Set up the app
+        if: inputs.setup-command != ''
+        env:
+          SETUP_COMMAND: ${{ inputs.setup-command }}
+          REGRESSION_SCOPE: ${{ inputs.scope }}
+          REGRESSION_JOB_INDEX: ${{ strategy.job-index }}
+        run: bash -eo pipefail -c "$SETUP_COMMAND"
+      - name: Install the browsers
+        if: matrix.ui
+        env:
+          PLAYWRIGHT_INSTALL_COMMAND: ${{ inputs.playwright-install-command }}
+        run: bash -eo pipefail -c "$PLAYWRIGHT_INSTALL_COMMAND"
+      - name: Run the regression slice
+        # The arguments travel as JSON and are parsed into argv (NUL-separated);
+        # an empty list fails instead of running something else.
+        env:
+          REGRESSION_ARGS_JSON: ${{ toJSON(matrix.args) }}
+        run: |
+          mapfile -d '' -t args < <(node -e 'for (const a of JSON.parse(process.env.REGRESSION_ARGS_JSON)) process.stdout.write(a + "\0")')
+          [ "${#args[@]}" -gt 0 ] || { echo "::error::empty regression args"; exit 1; }
+          yarn regression "${args[@]}" --report-dir regression-out/job
+      - name: Upload the job report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: regression-report-${{ strategy.job-index }}
+          # A re-run of failed jobs replaces its report: one per job.
+          overwrite: true
+          path: |
+            regression-out/job/regression-report.json
+            regression-out/job/regression-summary.md
+            regression-out/job/regression-timings.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload the failure artifacts
+        if: failure() && inputs.failure-artifacts != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: regression-failure-${{ strategy.job-index }}
+          overwrite: true
+          path: ${{ inputs.failure-artifacts }}
+          if-no-files-found: ignore
+          retention-days: 7
+
+  merge:
+    needs: slice
+    # After a red or cancelled job too: the merged report names what failed.
+    if: always()
+    name: Merge the job reports
+    runs-on: ${{ fromJson(inputs.runner-labels) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+      - run: corepack enable
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Install
+        run: yarn install --immutable
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_READ_TOKEN || secrets.GHCR_TOKEN }}
+      - name: Download the job reports
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          pattern: regression-report-*
+          path: job-reports
+      # A job that uploaded nothing becomes a failed `(job missing)` test.
+      - name: Merge
+        env:
+          MATRIX: ${{ inputs.matrix }}
+        run: |
+          expect=$(node -e 'console.log(JSON.parse(process.env.MATRIX).jobs.length)')
+          yarn regression merge job-reports/* --out regression-out --expect "$expect"
+      - name: Summarize
+        if: always()
+        env:
+          MATRIX: ${{ inputs.matrix }}
+        run: |
+          {
+            node -e 'const m = JSON.parse(process.env.MATRIX); if (m.domains) console.log("### Selection\ndomains: " + JSON.stringify(m.domains) + " · deferred to the full run: " + ((m.deferred ?? []).join(", ") || "none") + "\n")'
+            if [ -f regression-out/regression-summary.md ]; then cat regression-out/regression-summary.md; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the merged report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: regression-report
+          overwrite: true
+          path: |
+            regression-out/regression-report.json
+            regression-out/regression-summary.md
+          if-no-files-found: ignore
+          retention-days: 14
+      # What the next pull requests are packed with. Only a green run is read.
+      - name: Upload the measured timings
+        if: success() && inputs.scope == 'full'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: regression-timings
+          overwrite: true
+          path: regression-out/regression-timings.json
+          if-no-files-found: error
+          retention-days: 30
