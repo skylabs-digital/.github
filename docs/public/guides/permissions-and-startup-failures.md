@@ -76,6 +76,8 @@ Copy the secret's presence into a step output first, then gate on the output:
 | Library `release.yml` | `contents: write`, `packages: write`, `id-token: write`, optionally `issues: write` | Publish to GitHub Packages with `GITHUB_TOKEN`; the weekly issue |
 | `security.yml` alone | `contents: read` | Read-only scan |
 | `docs` job | job-level `contents: read`, `id-token: write` | The OIDC token the docs service validates |
+| `regression` job | job-level `contents: read`, `actions: read` | The selection reads the nightly's measured timings |
+| `report` job of the nightly | job-level `issues: write` | The rolling `ci:nightly` issue |
 
 Release commits and tags are pushed with the GitHub App token, not with `GITHUB_TOKEN`, so the
 caller does not need anything extra for them.

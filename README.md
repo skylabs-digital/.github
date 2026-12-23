@@ -22,6 +22,7 @@ permissions and hands the pipeline to one of these reusables:
 | `docs-publish.yml` | every repo with `docs/public/` | announce the section (`sl cac apply`) · publish the pages (`sl docs sync`), with its own pinned `sl` and the job's OIDC token |
 | `deploy-manual.yml` | apps, on demand | the Actions button: typed prod gate · one `sl deploy <env> [servicio] --tag <tag>` · rollback on failure |
 | `foreign-timezone.yml` | repos whose tests do not pin `TZ` yet | the whole suite once more under `Asia/Tokyo`, after checking the clock really moved |
+| `regression-pr.yml` · `regression-full.yml` | apps on `regression-kit` | select by diff · matrix · merge · one fail-closed verdict behind the caller's `regression-gate`; the full run for the nightly, `ci:full` and prod (`regression-nightly-report.yml` keeps the nightly's rolling issue) |
 
 The **FULL / REDUCED** fork lives inside each reusable: pull requests get checks and security;
 a push to `main` also versions, publishes or builds, and deploys. Third-party actions are

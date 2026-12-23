@@ -1,0 +1,282 @@
+name: Regression PR (reusable)
+
+# ============================================================================
+# A pull request's SELECTED regression on @skylabs-digital/regression-kit.
+#
+#   select   `yarn regression catalog --check`, then `yarn regression select`:
+#            the diff, mapped to domains and packed into a few short jobs. A
+#            file no rule knows selects everything (fail closed).
+#   run      regression-run.yml: one matrix job per selected job, each on its
+#            own Postgres 16 (and Redis), then the merge of their reports.
+#   full     the `ci:full` label: regression-full.yml instead, no budget.
+#   verdict  the only place that decides. `if: always()`; green when
+#              - the diff is exempt and nothing ran, or
+#              - `ci:full` and the full run passed, or
+#              - every selected job and the merge passed.
+#            Anything else (failed, cancelled, skipped, unknown) is red.
+#
+# No input turns any of this off.
+#
+# ----------------------------------------------------------------------------
+# HOW A CONSUMING REPO CALLS THIS (`.github/workflows/regression.yml`):
+#
+#   name: Regression — PR
+#   on:
+#     pull_request:
+#       types: [opened, synchronize, reopened, labeled]   # `labeled`: ci:full
+#       branches: [main]                                  # and NO `paths:`
+#   permissions: {}
+#   concurrency:
+#     group: regression-${{ github.event.pull_request.number }}
+#     cancel-in-progress: true
+#   jobs:
+#     regression:
+#       uses: skylabs-digital/.github/.github/workflows/regression-pr.yml@main
+#       permissions:
+#         contents: read
+#         actions: read      # reads the nightly's measured timings
+#       with:
+#         redis-image: valkey/valkey:8-alpine              # only if needed
+#       secrets: inherit
+#     regression-gate:
+#       name: regression-gate
+#       needs: [regression]
+#       if: always() && github.actor != 'dependabot[bot]'
+#       runs-on: ubuntu-latest
+#       timeout-minutes: 5
+#       permissions: {}
+#       steps:
+#         - name: Decide
+#           env:
+#             RESULT: ${{ needs.regression.result }}
+#           run: |
+#             echo "regression=$RESULT"
+#             [ "$RESULT" = success ] || { echo "::error::the regression did not pass ($RESULT)"; exit 1; }
+#
+# WHY THE GATE STAYS IN THE CALLER. A job inside a reusable reports its check
+# as `<caller job> / <job>`; the required context is `regression-gate`, so a
+# job of the caller has to carry that name. It needs `if: always()`: GitHub
+# counts a skipped required check as passed, and without it a red regression
+# would skip the gate. It compares with `success`, so a skipped or cancelled
+# regression is red too.
+#
+# PERMISSIONS. The caller grants `contents: read` and `actions: read` or the
+# run fails at startup. DEPENDABOT is skipped: it gets no package token, and
+# the nightly covers the bump. FORKS: these jobs run pull-request code on the
+# caller's runners; keep fork pull-request workflows off in the repo settings.
+# ============================================================================
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: 'Node version'
+        type: string
+        default: '24'
+      runner-labels:
+        description: 'JSON array of runner labels for the jobs that install the repo and run its tests'
+        type: string
+        default: '["self-hosted","linux","x64","skylabs"]'
+      run-timeout-minutes:
+        description: 'Ceiling of one matrix job. The selection packs jobs far below it.'
+        type: number
+        default: 40
+      redis-image:
+        description: 'Redis-protocol service image, e.g. valkey/valkey:8-alpine. Empty = no such service, and REGRESSION_REDIS_URL is not set.'
+        type: string
+        default: ''
+      postgres-initdb-args:
+        description: 'POSTGRES_INITDB_ARGS of the Postgres 16 service (a locale provider, an encoding). Empty = the image default.'
+        type: string
+        default: ''
+      setup-command:
+        description: 'Shell run after the install and before the tests: build a workspace the tests import, start one more server. Reads REGRESSION_SCOPE (pr | full) and REGRESSION_JOB_INDEX; may append to $GITHUB_ENV. Empty = skipped.'
+        type: string
+        default: ''
+      playwright-install-command:
+        description: 'Shell that installs the browsers, run only in the jobs that hold a browser layer.'
+        type: string
+        default: 'yarn playwright install --with-deps chromium'
+      env-json:
+        description: 'JSON object of NON-SECRET variables for the setup and the tests. String values; reserved names (REGRESSION_*, GITHUB_*, ...) are refused.'
+        type: string
+        default: '{}'
+      failure-artifacts:
+        description: 'Paths, one per line, uploaded when a matrix job fails (traces, server logs). Empty = nothing.'
+        type: string
+        default: ''
+      full-ui:
+        description: 'false = the full run leaves the browser layers out. Only for a repo whose required Static checks already run them.'
+        type: boolean
+        default: true
+      timings-workflow:
+        description: 'File name of the workflow of main whose latest green run measured `regression-timings`. No such run = the committed file.'
+        type: string
+        default: 'ci-nightly.yml'
+    secrets:
+      GHCR_TOKEN:
+        description: 'Token with read:packages for the private @skylabs-digital/* npm deps'
+        required: false
+      NPM_READ_TOKEN:
+        description: 'Read-only token (read:packages), preferred over GHCR_TOKEN when the org defines it.'
+        required: false
+
+env:
+  HUSKY: 0
+
+jobs:
+  select:
+    if: github.actor != 'dependabot[bot]'
+    name: Select the regression
+    runs-on: ${{ fromJson(inputs.runner-labels) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      none: ${{ steps.select.outputs.none }}
+      full: ${{ steps.select.outputs.full }}
+    steps:
+      # The whole history: the selection diffs `<base>...<head>` (merge base).
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: corepack enable
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Install
+        run: yarn install --immutable
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_READ_TOKEN || secrets.GHCR_TOKEN }}
+      # A test file outside the committed catalog fails here, naming it.
+      - name: Catalog is current
+        run: yarn regression catalog --check
+      # Through the API and not with `gh`: the self-hosted runners do not have
+      # it. Timings only pack the jobs, so nothing here fails the selection.
+      - name: Find the latest measured timings
+        id: measured
+        continue-on-error: true
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd  # v8.0.0
+        env:
+          TIMINGS_WORKFLOW: ${{ inputs.timings-workflow }}
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              ...context.repo, workflow_id: process.env.TIMINGS_WORKFLOW,
+              branch: 'main', status: 'success', per_page: 10,
+            });
+            const run = data.workflow_runs.find((r) => r.event !== 'pull_request');
+            core.setOutput('run-id', run ? String(run.id) : '');
+      - name: Download them
+        if: steps.measured.outputs.run-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: regression-timings
+          path: ${{ runner.temp }}/regression-timings
+          run-id: ${{ steps.measured.outputs.run-id }}
+          github-token: ${{ github.token }}
+      - name: Select the jobs
+        id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          MEASURED_RUN: ${{ steps.measured.outputs.run-id }}
+        run: |
+          timings=testlab/regression-timings.json
+          measured="$RUNNER_TEMP/regression-timings/regression-timings.json"
+          if [ -n "$MEASURED_RUN" ] && [ -f "$measured" ]; then timings="$measured"; fi
+          echo "timings: $timings (measured by run ${MEASURED_RUN:-none})"
+          yarn regression select --base "$BASE_SHA" --head "$HEAD_SHA" --labels "$LABELS" --timings "$timings"
+
+  run:
+    needs: select
+    if: needs.select.outputs.none != 'true' && needs.select.outputs.full != 'true'
+    name: run
+    uses: ./.github/workflows/regression-run.yml
+    permissions:
+      contents: read
+    with:
+      scope: pr
+      matrix: ${{ needs.select.outputs.matrix }}
+      node-version: ${{ inputs.node-version }}
+      runner-labels: ${{ inputs.runner-labels }}
+      run-timeout-minutes: ${{ inputs.run-timeout-minutes }}
+      redis-image: ${{ inputs.redis-image }}
+      postgres-initdb-args: ${{ inputs.postgres-initdb-args }}
+      setup-command: ${{ inputs.setup-command }}
+      playwright-install-command: ${{ inputs.playwright-install-command }}
+      env-json: ${{ inputs.env-json }}
+      failure-artifacts: ${{ inputs.failure-artifacts }}
+    secrets: inherit
+
+  full:
+    needs: select
+    if: needs.select.outputs.full == 'true'
+    name: full
+    uses: ./.github/workflows/regression-full.yml
+    permissions:
+      contents: read
+    with:
+      node-version: ${{ inputs.node-version }}
+      runner-labels: ${{ inputs.runner-labels }}
+      run-timeout-minutes: ${{ inputs.run-timeout-minutes }}
+      redis-image: ${{ inputs.redis-image }}
+      postgres-initdb-args: ${{ inputs.postgres-initdb-args }}
+      setup-command: ${{ inputs.setup-command }}
+      playwright-install-command: ${{ inputs.playwright-install-command }}
+      env-json: ${{ inputs.env-json }}
+      failure-artifacts: ${{ inputs.failure-artifacts }}
+      full-ui: ${{ inputs.full-ui }}
+    secrets: inherit
+
+  # Runs no code of the pull request and installs nothing: a hosted runner, so
+  # a verdict of seconds does not queue behind the self-hosted pool.
+  verdict:
+    needs: [select, run, full]
+    if: always() && github.actor != 'dependabot[bot]'
+    name: Verdict
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Decide
+        id: decide
+        env:
+          SELECT_RESULT: ${{ needs.select.result }}
+          NONE: ${{ needs.select.outputs.none }}
+          FULL: ${{ needs.select.outputs.full }}
+          RUN_RESULT: ${{ needs.run.result }}
+          FULL_RESULT: ${{ needs.full.result }}
+        run: |
+          echo "select=$SELECT_RESULT none=$NONE full=$FULL run=$RUN_RESULT full-run=$FULL_RESULT"
+          if [ "$SELECT_RESULT" != success ]; then
+            echo "::error::the selection did not complete ($SELECT_RESULT)"
+            exit 1
+          fi
+          if [ "$NONE" = true ]; then
+            if [ "$RUN_RESULT" = skipped ] && [ "$FULL_RESULT" = skipped ]; then
+              echo "nothing to run: every changed file is exempt"
+              exit 0
+            fi
+            echo "::error::none=true, yet a regression job ran (run=$RUN_RESULT, full=$FULL_RESULT)"
+            exit 1
+          fi
+          if [ "$FULL" = true ]; then
+            if [ "$FULL_RESULT" = success ]; then
+              echo "ci:full: the full run passed"
+              exit 0
+            fi
+            echo "::error::ci:full: the full run did not pass ($FULL_RESULT)"
+            exit 1
+          fi
+          if [ "$RUN_RESULT" = success ]; then
+            echo "the selected regression passed"
+            exit 0
+          fi
+          echo "::error::the selected regression did not pass ($RUN_RESULT)"
+          exit 1

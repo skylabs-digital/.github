@@ -1,0 +1,142 @@
+name: Regression full run (reusable)
+
+# ============================================================================
+# The FULL regression on @skylabs-digital/regression-kit: every catalogued
+# file but the opt-in ones, no budget. The nightly, a pull request's `ci:full`
+# label (through regression-pr.yml) and the prod gate all come through here.
+#
+#   plan   `yarn regression catalog --check`, then `yarn regression plan`: one
+#          `hermetic` job, the database layers and the browser layers in parts
+#          of about 12 minutes.
+#   run    regression-run.yml: the matrix, the merge, and the measured timings
+#          (`regression-timings`) that the next pull requests are packed with.
+#
+# ----------------------------------------------------------------------------
+# HOW A CONSUMING REPO CALLS THIS (`.github/workflows/regression-full.yml`).
+# Keep the file name: `yarn regression prod-gate` looks for its runs.
+#
+#   name: Regression — full run
+#   on:
+#     workflow_dispatch:
+#     workflow_call:          # ci-nightly.yml calls this file
+#   permissions: {}
+#   jobs:
+#     full:
+#       uses: skylabs-digital/.github/.github/workflows/regression-full.yml@main
+#       permissions:
+#         contents: read
+#       with:
+#         redis-image: valkey/valkey:8-alpine   # the same `with:` as regression.yml
+#       secrets: inherit
+#
+# There is no `ref` input on purpose: a run tests the commit it was started on,
+# or the prod gate could accept the green of another one.
+# ============================================================================
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: 'Node version'
+        type: string
+        default: '24'
+      runner-labels:
+        description: 'JSON array of runner labels for the jobs that install the repo and run its tests'
+        type: string
+        default: '["self-hosted","linux","x64","skylabs"]'
+      run-timeout-minutes:
+        description: 'Ceiling of one matrix job. The selection packs jobs far below it.'
+        type: number
+        default: 40
+      redis-image:
+        description: 'Redis-protocol service image, e.g. valkey/valkey:8-alpine. Empty = no such service, and REGRESSION_REDIS_URL is not set.'
+        type: string
+        default: ''
+      postgres-initdb-args:
+        description: 'POSTGRES_INITDB_ARGS of the Postgres 16 service (a locale provider, an encoding). Empty = the image default.'
+        type: string
+        default: ''
+      setup-command:
+        description: 'Shell run after the install and before the tests: build a workspace the tests import, start one more server. Reads REGRESSION_SCOPE (pr | full) and REGRESSION_JOB_INDEX; may append to $GITHUB_ENV. Empty = skipped.'
+        type: string
+        default: ''
+      playwright-install-command:
+        description: 'Shell that installs the browsers, run only in the jobs that hold a browser layer.'
+        type: string
+        default: 'yarn playwright install --with-deps chromium'
+      env-json:
+        description: 'JSON object of NON-SECRET variables for the setup and the tests. String values; reserved names (REGRESSION_*, GITHUB_*, ...) are refused.'
+        type: string
+        default: '{}'
+      failure-artifacts:
+        description: 'Paths, one per line, uploaded when a matrix job fails (traces, server logs). Empty = nothing.'
+        type: string
+        default: ''
+      full-ui:
+        description: 'false = the full run leaves the browser layers out. Only for a repo whose required Static checks already run them.'
+        type: boolean
+        default: true
+    secrets:
+      GHCR_TOKEN:
+        description: 'Token with read:packages for the private @skylabs-digital/* npm deps'
+        required: false
+      NPM_READ_TOKEN:
+        description: 'Read-only token (read:packages), preferred over GHCR_TOKEN when the org defines it.'
+        required: false
+
+env:
+  HUSKY: 0
+
+jobs:
+  plan:
+    name: Plan the full run
+    runs-on: ${{ fromJson(inputs.runner-labels) }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+      - run: corepack enable
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Install
+        run: yarn install --immutable
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_READ_TOKEN || secrets.GHCR_TOKEN }}
+      - name: Catalog is current
+        run: yarn regression catalog --check
+      - name: Plan the jobs
+        id: plan
+        env:
+          FULL_UI: ${{ inputs.full-ui }}
+        run: |
+          if [ "$FULL_UI" = false ]; then
+            yarn regression plan --no-ui
+          else
+            yarn regression plan
+          fi
+
+  run:
+    needs: plan
+    name: run
+    uses: ./.github/workflows/regression-run.yml
+    permissions:
+      contents: read
+    with:
+      scope: full
+      matrix: ${{ needs.plan.outputs.matrix }}
+      node-version: ${{ inputs.node-version }}
+      runner-labels: ${{ inputs.runner-labels }}
+      run-timeout-minutes: ${{ inputs.run-timeout-minutes }}
+      redis-image: ${{ inputs.redis-image }}
+      postgres-initdb-args: ${{ inputs.postgres-initdb-args }}
+      setup-command: ${{ inputs.setup-command }}
+      playwright-install-command: ${{ inputs.playwright-install-command }}
+      env-json: ${{ inputs.env-json }}
+      failure-artifacts: ${{ inputs.failure-artifacts }}
+    secrets: inherit
